@@ -30,13 +30,14 @@ const { protect } = require('../../middlewares/auth.middleware');
 const upload = require('../../middlewares/upload');
 const { restrictTo } = require('../../middlewares/role.middleware');
 const { checkPermission } = require('../../middlewares/permission.middleware');
+const { authLimiter } = require('../../middlewares/rateLimit.middleware');
 
 // AUTH
-router.post('/register', registerValidation, validate, register);
-router.post('/login', loginValidation, validate, login);
-router.post('/forgot-password', forgotPasswordValidation, validate, forgotPassword);
-router.post('/reset-password', resetPasswordValidation, validate, resetPassword);
-router.post('/google', googleAuthValidation, validate, googleAuth);
+router.post('/register', authLimiter, registerValidation, validate, register);
+router.post('/login', authLimiter, loginValidation, validate, login);
+router.post('/forgot-password', authLimiter, forgotPasswordValidation, validate, forgotPassword);
+router.post('/reset-password', authLimiter, resetPasswordValidation, validate, resetPassword);
+router.post('/google', authLimiter, googleAuthValidation, validate, googleAuth);
 router.get('/me', protect, me);
 router.patch('/profile', protect, upload.single('avatar'), updateProfile);
 router.get('/subscription-limits', protect, getSubscriptionLimits);

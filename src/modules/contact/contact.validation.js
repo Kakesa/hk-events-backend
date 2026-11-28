@@ -11,6 +11,30 @@ const EVENT_TYPE_LABELS = {
 exports.EVENT_TYPE_LABELS = EVENT_TYPE_LABELS;
 
 exports.contactValidation = [
+  // Honeypot anti-spam : doit rester vide
+  body('website')
+    .optional({ nullable: true })
+    .custom((value) => {
+      if (value) {
+        throw new Error('Soumission rejetée');
+      }
+      return true;
+    }),
+
+  body('_formStartedAt')
+    .optional()
+    .isNumeric()
+    .withMessage('Horodatage invalide')
+    .custom((value) => {
+      const started = Number(value);
+      if (!Number.isFinite(started)) return true;
+      const elapsed = Date.now() - started;
+      if (elapsed < 1500) {
+        throw new Error('Soumission trop rapide');
+      }
+      return true;
+    }),
+
   body('type')
     .optional()
     .isIn(['contact', 'demo'])
