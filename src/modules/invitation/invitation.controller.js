@@ -3,14 +3,81 @@ const Guest = require('../guest/guest.model');
 const Event = require('../event/event.model');
 const { sendEmail } = require('../../services/email.service');
 
+const isDuplicateKeyError = (err) =>
+  Boolean(err && (err.code === 11000 || err.code === '11000'));
+
+const alreadyInvitedResponse = (res, invitation) =>
+  res.status(409).json({
+    success: false,
+    message: 'Cet invité a déjà une invitation pour cet événement',
+    code: 'INVITATION_ALREADY_EXISTS',
+    data: invitation || null,
+  });
+
+const upsertSentInvitation = async ({ guestId, eventId, method }) => {
+  try {
+    return await Invitation.findOneAndUpdate(
+      { guestId, eventId },
+      {
+        $set: {
+          sentAt: new Date(),
+          status: 'sent',
+          distributionMethod: method,
+          eventId,
+          guestId,
+        },
+        $setOnInsert: {
+          createdAt: new Date(),
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      // Course concurrente : récupérer l'invitation existante et la mettre à jour
+      return Invitation.findOneAndUpdate(
+        { guestId, eventId },
+        {
+          sentAt: new Date(),
+          status: 'sent',
+          distributionMethod: method,
+        },
+        { new: true }
+      );
+    }
+    throw err;
+  }
+};
+
 // ==================== CRUD DE BASE ====================
 
 // Créer une invitation
 exports.createInvitation = async (req, res) => {
   try {
+    const { eventId, guestId } = req.body || {};
+
+    if (!eventId || !guestId) {
+      return res.status(400).json({
+        success: false,
+        message: 'eventId et guestId sont requis',
+      });
+    }
+
+    const existing = await Invitation.findOne({ eventId, guestId });
+    if (existing) {
+      return alreadyInvitedResponse(res, existing);
+    }
+
     const invitation = await Invitation.create(req.body);
     res.status(201).json({ success: true, data: invitation });
   } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      const existing = await Invitation.findOne({
+        eventId: req.body?.eventId,
+        guestId: req.body?.guestId,
+      });
+      return alreadyInvitedResponse(res, existing);
+    }
     res.status(400).json({ success: false, message: err.message });
   }
 };
@@ -22,23 +89,20 @@ exports.getInvitationsByEvent = async (req, res) => {
     const isSuperadmin = req.user.role === 'superadmin';
     const userId = req.user.id;
 
-    // 1. ✅ Vérifier que l'utilisateur a accès à cet événement
-    const Event = require('../event/event.model');
     const event = await Event.findById(eventId);
-    
+
     if (!event) {
       return res.status(404).json({
         success: false,
-        message: 'Événement non trouvé'
+        message: 'Événement non trouvé',
       });
     }
 
-    // Seul le propriétaire ou le superadmin peut voir les invitations
     const isOwner = String(event.userId) === String(userId);
     if (!isOwner && !isSuperadmin) {
       return res.status(403).json({
         success: false,
-        message: 'Accès refusé. Vous n\'avez pas le droit de voir les invitations de cet événement.'
+        message: "Accès refusé. Vous n'avez pas le droit de voir les invitations de cet événement.",
       });
     }
 
@@ -58,7 +122,9 @@ exports.markSent = async (req, res) => {
       { sentAt: new Date(), status: 'sent' },
       { new: true }
     );
-    if (!invitation) return res.status(404).json({ success: false, message: 'Invitation not found' });
+    if (!invitation) {
+      return res.status(404).json({ success: false, message: 'Invitation not found' });
+    }
     res.json({ success: true, data: invitation });
   } catch (err) {
     res.status(400).json({ success: false, message: err.message });
@@ -78,65 +144,63 @@ exports.deleteInvitation = async (req, res) => {
 
 // ==================== ENVOI INVITATIONS ====================
 
-// Fonction pour simuler l'envoi (à remplacer par email / WhatsApp / SMS réel)
-const sendMessage = async (guest, method) => {
-  console.log(`Envoi ${method} à ${guest.name} (${guest.email || guest.phone})`);
-  // Intégrer ton vrai service ici
-  return true;
-};
-
 // Envoi à un invité
 exports.sendInvitation = async (req, res) => {
   try {
     let { guestId, method, eventId } = req.body;
-    logger.debug('sendInvitation payload:', { guestId, method, eventId });
-    
-    // Default method to 'email' if not provided
+    console.log('sendInvitation payload:', { guestId, method, eventId });
+
     method = method || 'email';
-    
+
     if (!eventId) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'L\'ID de l\'événement est requis' 
+      return res.status(400).json({
+        success: false,
+        message: "L'ID de l'événement est requis",
       });
+    }
+
+    if (!guestId) {
+      return res.status(400).json({
+        success: false,
+        message: "L'ID de l'invité est requis",
+      });
+    }
+
+    const existing = await Invitation.findOne({ guestId, eventId });
+    if (existing) {
+      return alreadyInvitedResponse(res, existing);
     }
 
     const guest = await Guest.findById(guestId);
     if (!guest) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Invité introuvable' 
+      return res.status(404).json({
+        success: false,
+        message: 'Invité introuvable',
       });
     }
 
-    // Fetch event details
-    const Event = require('../event/event.model');
     const event = await Event.findById(eventId);
-    
+
     if (!event) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Événement introuvable' 
+      return res.status(404).json({
+        success: false,
+        message: 'Événement introuvable',
       });
     }
 
     if (method === 'email') {
       if (!guest.email) {
-        return res.status(400).json({ 
-          success: false, 
-          message: 'L\'invité n\'a pas d\'adresse email' 
+        return res.status(400).json({
+          success: false,
+          message: "L'invité n'a pas d'adresse email",
         });
       }
 
-      // Generate RSVP link
       const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:8080';
       const rsvpLink = `${frontendUrl}/rsvp/${eventId}/${guestId}`;
-
-      // Import email template
       const { generateInvitationEmail } = require('../../utils/email-templates');
 
-      // Generate professional email HTML
-      logger.debug('Génération du contenu email pour', { guest: guest.name, event: event.title });
+      console.log('Génération du contenu email pour', { guest: guest.name, event: event.title });
       const emailHtml = generateInvitationEmail(
         { name: guest.name, email: guest.email },
         {
@@ -146,53 +210,44 @@ exports.sendInvitation = async (req, res) => {
           endTime: event.endTime,
           location: event.location,
           description: event.description,
-          coverImage: event.coverImage
+          coverImage: event.coverImage,
         },
         rsvpLink
       );
 
+      await sendEmail(guest.email, `Invitation - ${event.title}`, emailHtml, {
+        recipientName: guest.name,
+        eventId,
+      });
 
-      logger.debug('Contenu email généré:', { emailHtml });
-      await sendEmail(
-        guest.email,
-        `Invitation - ${event.title}`,
-        emailHtml,
-        {
-          recipientName: guest.name,
-          eventId: eventId
-        }
-      );
-
-      logger.debug(`✅ Email envoyé à ${guest.name} (${guest.email})`);
+      console.log(`✅ Email envoyé à ${guest.name} (${guest.email})`);
     } else if (method === 'whatsapp' || method === 'sms') {
-      logger.debug(`📱 Invitation ${method} enregistrée pour ${guest.name} (${guest.phone})`);
+      console.log(`📱 Invitation ${method} enregistrée pour ${guest.name} (${guest.phone})`);
     } else {
-      logger.debug(`Simulation ${method} à ${guest.name} (${guest.phone || guest.email})`);
+      console.log(`Simulation ${method} à ${guest.name} (${guest.phone || guest.email})`);
     }
 
-    // Créer ou mettre à jour invitation
-    const invitation = await Invitation.findOneAndUpdate(
-      { guestId, eventId },
-      { 
-        sentAt: new Date(), 
-        status: 'sent',
-        distributionMethod: method,
-        eventId: eventId
-      },
-      { upsert: true, new: true }
-    );
+    const invitation = await upsertSentInvitation({ guestId, eventId, method });
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: 'Invitation envoyée avec succès',
-      data: invitation 
+      data: invitation,
     });
   } catch (err) {
-    logger.error('❌ Erreur sendInvitation:', err);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Erreur lors de l\'envoi de l\'invitation',
-      error: err.message 
+    if (isDuplicateKeyError(err)) {
+      const existing = await Invitation.findOne({
+        guestId: req.body?.guestId,
+        eventId: req.body?.eventId,
+      });
+      return alreadyInvitedResponse(res, existing);
+    }
+
+    console.error('❌ Erreur sendInvitation:', err);
+    res.status(500).json({
+      success: false,
+      message: "Erreur lors de l'envoi de l'invitation",
+      error: err.message,
     });
   }
 };
@@ -200,73 +255,87 @@ exports.sendInvitation = async (req, res) => {
 exports.sendBulkInvitations = async (req, res) => {
   try {
     let { guestIds, method, eventId, htmlContent, subject, customMessage } = req.body;
-    
-    // Default method to 'email' if not provided
+
     method = method || 'email';
-    
-    // Validation
+
     if (!guestIds || guestIds.length === 0) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Aucun invité sélectionné' 
+      return res.status(400).json({
+        success: false,
+        message: 'Aucun invité sélectionné',
       });
     }
 
     if (!eventId) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'L\'ID de l\'événement est requis' 
+      return res.status(400).json({
+        success: false,
+        message: "L'ID de l'événement est requis",
       });
     }
 
-    // Fetch event details
-    const Event = require('../event/event.model');
     const event = await Event.findById(eventId).populate('userId');
-    
+
     if (!event) {
-      return res.status(404).json({ 
-        success: false, 
-        message: 'Événement introuvable' 
+      return res.status(404).json({
+        success: false,
+        message: 'Événement introuvable',
       });
     }
+
+    const uniqueGuestIds = [...new Set(guestIds.map((id) => String(id)))];
+    const alreadyInvited = await Invitation.find({
+      eventId,
+      guestId: { $in: uniqueGuestIds },
+    }).select('guestId');
+    const alreadyInvitedSet = new Set(alreadyInvited.map((inv) => String(inv.guestId)));
 
     const invitations = [];
     const results = {
-      total: guestIds.length,
+      total: uniqueGuestIds.length,
       sent: 0,
       failed: 0,
-      errors: []
+      skipped: 0,
+      errors: [],
     };
 
     const { generateInvitationEmail } = require('../../utils/email-templates');
     const { getEventTypeWithArticle } = require('../../utils/eventType');
 
-    const replaceVariables = (text, guest, event, rsvpLink) => {
+    const replaceVariables = (text, guest, eventDoc, rsvpLink) => {
       if (!text) return text;
 
-      const eventDate = new Date(event.date).toLocaleDateString('fr-FR', {
+      const eventDate = new Date(eventDoc.date).toLocaleDateString('fr-FR', {
         weekday: 'long',
         year: 'numeric',
         month: 'long',
         day: 'numeric',
       });
 
-      const eventTypeWithArticle = getEventTypeWithArticle(event.type);
+      const eventTypeWithArticle = getEventTypeWithArticle(eventDoc.type);
 
       return String(text)
-        .replace(/{{eventName}}/g, event.title || '')
+        .replace(/{{eventName}}/g, eventDoc.title || '')
         .replace(/{{eventDate}}/g, eventDate)
-        .replace(/{{eventLocation}}/g, event.location || '')
+        .replace(/{{eventLocation}}/g, eventDoc.location || '')
         .replace(/{{guestName}}/g, guest.name || '')
-        .replace(/{{organizerName}}/g, event.userId?.name || "L'équipe organisatrice")
+        .replace(/{{organizerName}}/g, eventDoc.userId?.name || "L'équipe organisatrice")
         .replace(/{{rsvpLink}}/g, rsvpLink)
-        .replace(/{{eventType}}/g, event.type || 'Événement')
+        .replace(/{{eventType}}/g, eventDoc.type || 'Événement')
         .replace(/{{eventTypeWithArticle}}/g, eventTypeWithArticle)
         .replace(/{{customMessage}}/g, customMessage || '');
     };
 
-    for (const guestId of guestIds) {
+    for (const guestId of uniqueGuestIds) {
       try {
+        if (alreadyInvitedSet.has(String(guestId))) {
+          results.skipped++;
+          results.errors.push({
+            guestId,
+            error: 'Cet invité a déjà une invitation pour cet événement',
+            code: 'INVITATION_ALREADY_EXISTS',
+          });
+          continue;
+        }
+
         const guest = await Guest.findById(guestId);
         if (!guest) {
           results.failed++;
@@ -275,7 +344,6 @@ exports.sendBulkInvitations = async (req, res) => {
         }
 
         if (method === 'email' && guest.email) {
-          // Generate RSVP link
           const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:8080';
           const rsvpLink = `${frontendUrl}/rsvp/${eventId}/${guestId}`;
 
@@ -283,11 +351,11 @@ exports.sendBulkInvitations = async (req, res) => {
           let finalSubject;
 
           if (htmlContent) {
-            // Use custom template provided by frontend
             finalHtml = replaceVariables(htmlContent, guest, event, rsvpLink);
-            finalSubject = subject ? replaceVariables(subject, guest, event, rsvpLink) : `Invitation - ${event.title}`;
+            finalSubject = subject
+              ? replaceVariables(subject, guest, event, rsvpLink)
+              : `Invitation - ${event.title}`;
           } else {
-            // Use default professional template
             finalHtml = generateInvitationEmail(
               { name: guest.name, email: guest.email },
               {
@@ -297,78 +365,70 @@ exports.sendBulkInvitations = async (req, res) => {
                 endTime: event.endTime,
                 location: event.location,
                 description: event.description,
-                coverImage: event.coverImage
+                coverImage: event.coverImage,
               },
               rsvpLink
             );
             finalSubject = `Invitation - ${event.title}`;
           }
 
-          // Send email
-          await sendEmail(
-            guest.email,
-            finalSubject,
-            finalHtml,
-            {
-              recipientName: guest.name,
-              eventId: eventId
-            }
-          );
+          await sendEmail(guest.email, finalSubject, finalHtml, {
+            recipientName: guest.name,
+            eventId,
+          });
 
           results.sent++;
           console.log(`✅ Email envoyé à ${guest.name} (${guest.email})`);
         } else if (method === 'email' && !guest.email) {
           results.failed++;
-          results.errors.push({ 
-            guestId, 
-            name: guest.name, 
-            error: 'Aucune adresse email' 
+          results.errors.push({
+            guestId,
+            name: guest.name,
+            error: 'Aucune adresse email',
           });
           continue;
         } else {
-          // Other methods (SMS, WhatsApp) - simulation
           console.log(`Simulation ${method} à ${guest.name} (${guest.phone || guest.email})`);
           results.sent++;
         }
 
-        // Create or update invitation record
-        const invitation = await Invitation.findOneAndUpdate(
-          { guestId, eventId },
-          { 
-            sentAt: new Date(), 
-            status: 'sent',
-            distributionMethod: method,
-            eventId: eventId
-          },
-          { upsert: true, new: true }
-        );
+        const invitation = await upsertSentInvitation({ guestId, eventId, method });
+        alreadyInvitedSet.add(String(guestId));
         invitations.push(invitation);
-
       } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          results.skipped++;
+          results.errors.push({
+            guestId,
+            error: 'Cet invité a déjà une invitation pour cet événement',
+            code: 'INVITATION_ALREADY_EXISTS',
+          });
+          continue;
+        }
+
         results.failed++;
-        results.errors.push({ 
-          guestId, 
-          error: error.message 
+        results.errors.push({
+          guestId,
+          error: error.message,
         });
         console.error(`❌ Erreur envoi à ${guestId}:`, error.message);
       }
     }
 
-    // Return detailed results
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: `${results.sent} invitation(s) envoyée(s) sur ${results.total}`,
       data: {
         invitations,
-        stats: results
-      }
+        stats: results,
+      },
     });
   } catch (err) {
     console.error('❌ Erreur sendBulkInvitations:', err);
-    res.status(500).json({ 
-      success: false, 
-      message: 'Erreur lors de l\'envoi des invitations',
-      error: err.message 
+    res.status(500).json({
+      success: false,
+      message: "Erreur lors de l'envoi des invitations",
+      error: err.message,
     });
   }
 };

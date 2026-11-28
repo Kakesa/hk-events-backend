@@ -6,7 +6,21 @@ const User = require('../modules/users/users.model');
  */
 async function seedSuperAdmin() {
   try {
-    const superAdminEmail = process.env.SUPERADMIN_EMAIL || 'superadmin@eventflow.com';
+    const superAdminEmail = process.env.SUPERADMIN_EMAIL;
+    const superAdminPassword = process.env.SUPERADMIN_PASSWORD;
+
+    if (!superAdminEmail || !superAdminPassword) {
+      if (process.env.NODE_ENV === 'production') {
+        console.warn(
+          '⚠️ SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD absents — seed superadmin ignoré en production'
+        );
+        return;
+      }
+      console.warn(
+        '⚠️ SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD non définis — seed superadmin ignoré'
+      );
+      return;
+    }
     
     // Vérifier si le super admin existe déjà
     const existingSuperAdmin = await User.findOne({ 
@@ -28,7 +42,7 @@ async function seedSuperAdmin() {
     const superAdmin = await User.create({
       name: 'Super Administrator',
       email: superAdminEmail,
-      password: process.env.SUPERADMIN_PASSWORD || 'SuperAdmin123!',
+      password: superAdminPassword,
       role: 'superadmin',
       permissions: [
         { module: 'events', create: true, read: true, update: true, delete: true },

@@ -91,16 +91,17 @@ const register = async (data) => {
     throw new Error('Email déjà utilisé');
   }
 
-  // 🔐 Sécurité : on force les rôles autorisés
-  const safeRole = role === 'admin' ? 'admin' : 'user';
+  // 🔐 Sécurité : l'inscription publique ne peut jamais créer un admin
+  void role;
+  void permissions;
 
   const user = new User({
     name,
     email: emailNormalized,
     phone: phoneNormalized,
     password, // hash géré par le model (pre save)
-    role: safeRole,
-    permissions: Array.isArray(permissions) ? permissions : [],
+    role: 'user',
+    permissions: [],
   });
 
   await user.save();

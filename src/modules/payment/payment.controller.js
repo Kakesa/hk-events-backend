@@ -34,11 +34,38 @@ const verifyPayment = async (req, res, next) => {
 
 const handleWebhook = async (req, res, next) => {
   try {
-    // La structure dépend de la Gateway (FedaPay, CinetPay, etc.)
+    const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET;
+    const providedSecret =
+      req.headers['x-webhook-secret'] ||
+      req.headers['x-payment-secret'] ||
+      req.body?.secret;
+
+    if (!webhookSecret) {
+      if (process.env.NODE_ENV === 'production') {
+        return res.status(503).json({
+          success: false,
+          message: 'Webhook paiement non configuré',
+        });
+      }
+    } else if (providedSecret !== webhookSecret) {
+      return res.status(401).json({
+        success: false,
+        message: 'Signature webhook invalide',
+      });
+    }
+
     const { transaction_id, status } = req.body;
-    
-    // Mapper le statut de la gateway vers nos status internes
-    const normalizedStatus = status === 'approved' ? 'successful' : 'failed';
+
+    if (!transaction_id) {
+      return res.status(400).json({
+        success: false,
+        message: 'transaction_id requis',
+      });
+    }
+
+    const normalizedStatus = status === 'approved' || status === 'successful'
+      ? 'successful'
+      : 'failed';
 
     await paymentService.processWebhook(transaction_id, normalizedStatus);
 
@@ -62,6 +89,16 @@ const getAllPayments = async (req, res, next) => {
 
 const simulateSuccess = async (req, res, next) => {
   try {
+    if (
+      process.env.NODE_ENV === 'production' &&
+      process.env.ALLOW_PAYMENT_SIMULATION !== 'true'
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Simulation de paiement désactivée en production',
+      });
+    }
+
     const { id } = req.params;
     const payment = await paymentService.simulateSuccess(id);
 

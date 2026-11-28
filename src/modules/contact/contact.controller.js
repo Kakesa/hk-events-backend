@@ -12,6 +12,14 @@ const escapeHtml = (value) =>
 
 exports.sendContactMessage = async (req, res, next) => {
   try {
+    // Honeypot : réponse OK silencieuse pour les bots
+    if (req.body.website) {
+      return res.status(200).json({
+        success: true,
+        message: 'Message envoyé avec succès',
+      });
+    }
+
     const type = req.body.type === 'demo' ? 'demo' : 'contact';
     const name = req.body.name.trim();
     const email = req.body.email.trim().toLowerCase();

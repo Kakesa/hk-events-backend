@@ -16,6 +16,11 @@ server {
     ssl_certificate /etc/letsencrypt/live/api.hkeventscd.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/api.hkeventscd.com/privkey.pem;
 
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
     # Templates d'invitation HTML (bulk email)
     client_max_body_size 10m;
 

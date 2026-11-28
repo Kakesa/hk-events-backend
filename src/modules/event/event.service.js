@@ -82,24 +82,65 @@ const getEventById = async (eventId, userId, isSuperadmin = false) => {
 };
 
 // =======================
-// UPDATE EVENT
+// SANITIZE UPDATE PAYLOAD
 // =======================
-const updateEvent = async (eventId, userId, data, file) => {
-  if (file) data.coverImage = await saveCoverImage(file);
+const sanitizeEventUpdateData = (raw = {}) => {
+  const data = { ...raw };
   delete data.slug;
   delete data.invitationLink;
+  delete data.userId;
+  delete data._id;
+  delete data.id;
+  delete data.published;
+  delete data.guestbook;
+  delete data.seating;
+  delete data.createdAt;
+  delete data.updatedAt;
+  delete data.__v;
 
-  const event = await Event.findOneAndUpdate({ _id: eventId, userId }, data, { new: true });
-  if (!event) throw new Error('Événement non trouvé');
+  for (const key of Object.keys(data)) {
+    if (data[key] === undefined || data[key] === 'undefined' || data[key] === 'null') {
+      delete data[key];
+    }
+  }
+
+  return data;
+};
+
+const buildOwnershipError = (message = 'Événement non trouvé') => {
+  const error = new Error(message);
+  error.status = 404;
+  return error;
+};
+
+// =======================
+// UPDATE EVENT
+// =======================
+const updateEvent = async (eventId, userId, data, file, isSuperadmin = false) => {
+  const updateData = sanitizeEventUpdateData(data);
+  if (file) updateData.coverImage = await saveCoverImage(file);
+
+  const query = { _id: eventId };
+  if (!isSuperadmin) {
+    query.userId = userId;
+  }
+
+  const event = await Event.findOneAndUpdate(query, updateData, { new: true, runValidators: true });
+  if (!event) throw buildOwnershipError();
   return mapEvent(event);
 };
 
 // =======================
 // DELETE EVENT
 // =======================
-const deleteEvent = async (eventId, userId) => {
-  const event = await Event.findOneAndDelete({ _id: eventId, userId });
-  if (!event) throw new Error('Événement non trouvé');
+const deleteEvent = async (eventId, userId, isSuperadmin = false) => {
+  const query = { _id: eventId };
+  if (!isSuperadmin) {
+    query.userId = userId;
+  }
+
+  const event = await Event.findOneAndDelete(query);
+  if (!event) throw buildOwnershipError();
   try {
     const { cleanupEventSeating } = require('../seating/seating.service');
     await cleanupEventSeating(eventId);

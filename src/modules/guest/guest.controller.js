@@ -1,5 +1,6 @@
 const Guest = require('./guest.model');
 const Event = require('../event/event.model');
+const Invitation = require('../invitation/invitation.model');
 const { normalizePhoneToE164 } = require('../../utils/phone');
 const { assertCanAddGuest } = require('../../utils/subscriptionLimits');
 const { ensureGuestInvitationCode } = require('../../utils/invitationCode');
@@ -37,6 +38,27 @@ const sanitizeGuestPayload = (payload = {}) => {
   return data;
 };
 
+const assertEventAccess = async (eventId, user) => {
+  const event = await Event.findById(eventId);
+  if (!event) {
+    const error = new Error('Événement non trouvé');
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const isSuperadmin = user.role === 'superadmin';
+  const isOwner = String(event.userId) === String(user.id || user._id);
+  if (!isOwner && !isSuperadmin) {
+    const error = new Error(
+      "Accès refusé. Vous n'avez pas le droit d'accéder aux invités de cet événement."
+    );
+    error.statusCode = 403;
+    throw error;
+  }
+
+  return event;
+};
+
 // ➕ Créer un guest
 exports.createGuest = async (req, res) => {
   try {
@@ -44,6 +66,8 @@ exports.createGuest = async (req, res) => {
     if (!eventId) {
       return res.status(400).json({ success: false, message: 'eventId requis' });
     }
+
+    await assertEventAccess(eventId, req.user);
 
     if (req.user.role !== 'superadmin') {
       await assertCanAddGuest(req.user, eventId);
@@ -83,8 +107,21 @@ exports.getGuestsByEvent = async (req, res) => {
       });
     }
 
-    // 2. Récupérer les guests
-    const guests = await Guest.find({ eventId })
+    // 2. Récupérer les guests (option: exclure ceux déjà invités)
+    const excludeInvited =
+      req.query.excludeInvited === 'true' ||
+      req.query.availableForInvitation === 'true';
+
+    const query = { eventId };
+
+    if (excludeInvited) {
+      const invitedGuestIds = await Invitation.find({ eventId }).distinct('guestId');
+      if (invitedGuestIds.length > 0) {
+        query._id = { $nin: invitedGuestIds };
+      }
+    }
+
+    const guests = await Guest.find(query)
       .populate('tableId', 'name number capacity color')
       .populate('groupId', 'name type color')
       .sort({ createdAt: -1 });
@@ -97,19 +134,22 @@ exports.getGuestsByEvent = async (req, res) => {
 // ✏️ Update (admin)
 exports.updateGuest = async (req, res) => {
   try {
+    const existing = await Guest.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Guest introuvable' });
+    }
+
+    await assertEventAccess(existing.eventId, req.user);
+
     const guest = await Guest.findByIdAndUpdate(
       req.params.id,
       sanitizeGuestPayload(req.body),
       { new: true }
     );
 
-    if (!guest) {
-      return res.status(404).json({ success: false, message: 'Guest introuvable' });
-    }
-
     res.json({ success: true, data: guest });
   } catch (err) {
-    res.status(400).json({ success: false, message: err.message });
+    res.status(err.statusCode || 400).json({ success: false, message: err.message });
   }
 };
 
@@ -155,9 +195,15 @@ exports.updateGuestPublic = async (req, res) => {
 // 🗑️ Supprimer
 exports.deleteGuest = async (req, res) => {
   try {
+    const existing = await Guest.findById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Guest introuvable' });
+    }
+
+    await assertEventAccess(existing.eventId, req.user);
     await Guest.findByIdAndDelete(req.params.id);
     res.json({ success: true, message: 'Guest supprimé' });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
   }
 };

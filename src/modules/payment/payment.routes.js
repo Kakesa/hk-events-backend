@@ -12,9 +12,14 @@ router.get('/verify/:id', protect, paymentController.verifyPayment);
 
 // ✨ SUPERADMIN ONLY
 router.get('/all', protect, restrictTo('superadmin'), paymentController.getAllPayments);
-router.post('/simulate-success/:id', protect, paymentController.simulateSuccess);
+router.post(
+  '/simulate-success/:id',
+  protect,
+  restrictTo('superadmin'),
+  paymentController.simulateSuccess
+);
 
-// Route publique (Webhook)
+// Route publique (Webhook) — signature obligatoire si PAYMENT_WEBHOOK_SECRET est défini
 router.post('/webhook', paymentController.handleWebhook);
 
 module.exports = router;
