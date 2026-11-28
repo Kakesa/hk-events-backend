@@ -13,6 +13,10 @@ const startServer = async () => {
     // ✨ Créer le super admin si nécessaire
     await seedSuperAdmin();
 
+    // Garantir l'unicité (eventId, guestId) avant index unique
+    const { dedupeInvitations } = require('./modules/invitation/dedupeInvitations');
+    await dedupeInvitations();
+
     await verifyEmailTransport();
 
     // Démarrage du serveur

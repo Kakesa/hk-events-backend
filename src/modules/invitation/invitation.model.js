@@ -44,4 +44,7 @@ const invitationSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Une seule invitation par couple (événement, invité)
+invitationSchema.index({ eventId: 1, guestId: 1 }, { unique: true });
+
 module.exports = mongoose.model('Invitation', invitationSchema);

@@ -1,5 +1,6 @@
 const Guest = require('./guest.model');
 const Event = require('../event/event.model');
+const Invitation = require('../invitation/invitation.model');
 const { normalizePhoneToE164 } = require('../../utils/phone');
 const { assertCanAddGuest } = require('../../utils/subscriptionLimits');
 const { ensureGuestInvitationCode } = require('../../utils/invitationCode');
@@ -83,8 +84,21 @@ exports.getGuestsByEvent = async (req, res) => {
       });
     }
 
-    // 2. Récupérer les guests
-    const guests = await Guest.find({ eventId })
+    // 2. Récupérer les guests (option: exclure ceux déjà invités)
+    const excludeInvited =
+      req.query.excludeInvited === 'true' ||
+      req.query.availableForInvitation === 'true';
+
+    const query = { eventId };
+
+    if (excludeInvited) {
+      const invitedGuestIds = await Invitation.find({ eventId }).distinct('guestId');
+      if (invitedGuestIds.length > 0) {
+        query._id = { $nin: invitedGuestIds };
+      }
+    }
+
+    const guests = await Guest.find(query)
       .populate('tableId', 'name number capacity color')
       .populate('groupId', 'name type color')
       .sort({ createdAt: -1 });

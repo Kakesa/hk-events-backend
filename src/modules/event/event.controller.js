@@ -114,12 +114,14 @@ const getEventAnalytics = async (req, res, next) => {
 const updateEvent = async (req, res, next) => {
   try {
     const file = req.file || null;
+    const isSuperadmin = req.user.role === 'superadmin';
 
     const event = await eventService.updateEvent(
       req.params.id,
       req.user.id,
       req.body,
-      file
+      file,
+      isSuperadmin
     );
 
     res.json({
@@ -137,7 +139,8 @@ const updateEvent = async (req, res, next) => {
 ======================= */
 const deleteEvent = async (req, res, next) => {
   try {
-    await eventService.deleteEvent(req.params.id, req.user.id);
+    const isSuperadmin = req.user.role === 'superadmin';
+    await eventService.deleteEvent(req.params.id, req.user.id, isSuperadmin);
 
     res.json({
       success: true,
