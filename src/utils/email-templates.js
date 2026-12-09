@@ -3,6 +3,8 @@
  * Professional HTML email templates for invitations and notifications
  */
 
+const { sanitizeRichText, htmlToPlainText, isRichTextEmpty } = require('./sanitizeHtml');
+
 /**
  * Generate a professional invitation email with RSVP functionality
  * @param {Object} guest - Guest information (name, email)
@@ -203,15 +205,15 @@ exports.generateInvitationEmail = (guest, event, rsvpLink) => {
         <div class="detail-row">
           <span class="detail-icon">📍</span>
           <div class="detail-text">
-            <strong>Lieu :</strong> ${event.location}
+            <strong>Lieu :</strong> ${sanitizeRichText(event.location) || htmlToPlainText(event.location)}
           </div>
         </div>
 
-        ${event.description ? `
+        ${!isRichTextEmpty(event.description) ? `
         <div class="detail-row">
           <span class="detail-icon">ℹ️</span>
           <div class="detail-text">
-            ${event.description}
+            ${sanitizeRichText(event.description)}
           </div>
         </div>
         ` : ''}

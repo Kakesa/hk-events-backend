@@ -4,6 +4,7 @@ const Analytics = require('../analytics/analytics.model');
 const Guest = require('../guest/guest.model');
 const { uploadImage } = require('../../services/cloudinary.service');
 const { computeDrinkStats } = require('../../utils/drinkStats');
+const { normalizeRichTextInput, isRichTextEmpty } = require('../../utils/sanitizeHtml');
 
 // =======================
 // FILE HANDLING
@@ -37,9 +38,28 @@ const mapEvent = (event) => {
 // =======================
 // CREATE EVENT
 // =======================
+const applyRichTextFields = (payload = {}) => {
+  const data = { ...payload };
+
+  if (Object.prototype.hasOwnProperty.call(data, 'description')) {
+    data.description = normalizeRichTextInput(data.description);
+  }
+
+  if (Object.prototype.hasOwnProperty.call(data, 'location')) {
+    data.location = normalizeRichTextInput(data.location);
+    if (isRichTextEmpty(data.location)) {
+      const error = new Error('Lieu requis');
+      error.status = 400;
+      throw error;
+    }
+  }
+
+  return data;
+};
+
 const createEvent = async (eventData, file) => {
   const data = {
-    ...eventData,
+    ...applyRichTextFields(eventData),
     published: false,
     slug: await generateUniqueSlug(eventData.title),
   };
@@ -117,7 +137,7 @@ const buildOwnershipError = (message = 'Événement non trouvé') => {
 // UPDATE EVENT
 // =======================
 const updateEvent = async (eventId, userId, data, file, isSuperadmin = false) => {
-  const updateData = sanitizeEventUpdateData(data);
+  const updateData = applyRichTextFields(sanitizeEventUpdateData(data));
   if (file) updateData.coverImage = await saveCoverImage(file);
 
   const query = { _id: eventId };

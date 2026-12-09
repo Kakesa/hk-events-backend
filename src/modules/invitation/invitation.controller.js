@@ -299,6 +299,7 @@ exports.sendBulkInvitations = async (req, res) => {
 
     const { generateInvitationEmail } = require('../../utils/email-templates');
     const { getEventTypeWithArticle } = require('../../utils/eventType');
+    const { htmlToPlainText } = require('../../utils/sanitizeHtml');
 
     const replaceVariables = (text, guest, eventDoc, rsvpLink) => {
       if (!text) return text;
@@ -315,7 +316,7 @@ exports.sendBulkInvitations = async (req, res) => {
       return String(text)
         .replace(/{{eventName}}/g, eventDoc.title || '')
         .replace(/{{eventDate}}/g, eventDate)
-        .replace(/{{eventLocation}}/g, eventDoc.location || '')
+        .replace(/{{eventLocation}}/g, htmlToPlainText(eventDoc.location) || '')
         .replace(/{{guestName}}/g, guest.name || '')
         .replace(/{{organizerName}}/g, eventDoc.userId?.name || "L'équipe organisatrice")
         .replace(/{{rsvpLink}}/g, rsvpLink)
