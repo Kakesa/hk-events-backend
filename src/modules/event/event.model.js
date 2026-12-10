@@ -115,9 +115,16 @@ const EventSchema = new mongoose.Schema(
       },
       namingTheme: {
         type: String,
-        enum: ['classic', 'fruits', 'romantic', 'plants', ''],
+        enum: ['classic', 'fruits', 'romantic', 'plants', 'gems', ''],
         default: 'classic',
       },
+      /** Per-event customizable gem library for the "Pierres précieuses" theme */
+      gemLibrary: [
+        {
+          name: { type: String, trim: true, required: true },
+          enabled: { type: Boolean, default: true },
+        },
+      ],
       skippedAt: Date,
     },
 

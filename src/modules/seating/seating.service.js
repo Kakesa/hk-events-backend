@@ -7,6 +7,9 @@ const {
   isValidNamingTheme,
   generateUniqueNames,
   buildThemeName,
+  defaultGemLibraryEntries,
+  sanitizeGemLibraryInput,
+  normalizeNameKey,
 } = require('../../utils/tableNamingThemes');
 
 const TABLE_COLORS = [
@@ -184,13 +187,16 @@ async function generateTables(user, eventId, config) {
     (isValidNamingTheme(config.namingTheme) && config.namingTheme) ||
     (isValidNamingTheme(event.seating?.namingTheme) && event.seating.namingTheme) ||
     'classic';
-  const names = generateUniqueNames(namingTheme, finalTableCount);
+  const gemLibrary =
+    namingTheme === 'gems' ? ensureEventGemLibrary(event) : undefined;
+  const names = generateUniqueNames(namingTheme, finalTableCount, { gemLibrary });
 
   const tablesToCreate = [];
   for (let i = 1; i <= finalTableCount; i++) {
     tablesToCreate.push({
       eventId,
       name: names[i - 1],
+      nameSource: 'auto',
       number: i,
       capacity: finalCapacity,
       color: TABLE_COLORS[(i - 1) % TABLE_COLORS.length],
@@ -237,19 +243,17 @@ async function createTable(user, eventId, data) {
   const namingTheme = event.seating?.namingTheme;
   if (!data.name?.trim() && isValidNamingTheme(namingTheme) && namingTheme !== 'classic') {
     const existing = await Table.find({ eventId }).select('name').lean();
-    const used = new Set(existing.map((t) => String(t.name).toLowerCase()));
-    let candidate = buildThemeName(namingTheme, nextNumber - 1);
-    if (used.has(candidate.toLowerCase())) {
-      let n = 2;
-      while (used.has(`${candidate} ${n}`.toLowerCase())) n += 1;
-      candidate = `${candidate} ${n}`;
-    }
-    defaultName = candidate;
+    const reservedNames = existing.map((t) => t.name);
+    const gemLibrary = namingTheme === 'gems' ? ensureEventGemLibrary(event) : undefined;
+    const generated = generateUniqueNames(namingTheme, 1, { reservedNames, gemLibrary });
+    defaultName = generated[0] || buildThemeName(namingTheme, nextNumber - 1, { gemLibrary });
   }
 
+  const explicitName = data.name?.trim();
   const table = await Table.create({
     eventId,
-    name: data.name?.trim() || defaultName,
+    name: explicitName || defaultName,
+    nameSource: explicitName ? 'manual' : 'auto',
     number: nextNumber,
     capacity: data.capacity || 10,
     color: data.color || TABLE_COLORS[(nextNumber - 1) % TABLE_COLORS.length],
@@ -295,7 +299,10 @@ async function updateTable(user, tableId, data) {
   }
 
   const nameChanged = data.name !== undefined && data.name.trim() !== table.name;
-  if (data.name !== undefined) table.name = data.name.trim();
+  if (data.name !== undefined) {
+    table.name = data.name.trim();
+    table.nameSource = 'manual';
+  }
   if (data.description !== undefined) table.description = data.description;
   if (data.color !== undefined) table.color = data.color;
   if (data.number !== undefined) table.number = data.number;
@@ -313,50 +320,125 @@ async function updateTable(user, tableId, data) {
   return enriched[0];
 }
 
+function ensureEventGemLibrary(event) {
+  const seating = event.seating?.toObject?.() || event.seating || {};
+  if (!Array.isArray(seating.gemLibrary) || seating.gemLibrary.length === 0) {
+    return defaultGemLibraryEntries();
+  }
+  return seating.gemLibrary.map((item) => ({
+    name: item.name,
+    enabled: item.enabled !== false,
+  }));
+}
+
 /**
- * Apply a naming theme to all existing tables of an event.
- * Does not create/delete tables, nor change capacity, positions, or assignments.
+ * Apply a naming theme to existing tables.
+ * By default, tables with nameSource=manual keep their custom names.
+ * Pass overwriteCustom=true to replace every name (after UI confirmation).
  */
-async function applyNamingTheme(user, eventId, themeId) {
+async function applyNamingTheme(user, eventId, themeId, options = {}) {
   if (!isValidNamingTheme(themeId)) {
     throw new SeatingError(
-      'Thème de nommage invalide. Choisissez : classic, fruits, romantic ou plants.'
+      'Thème de nommage invalide. Choisissez : classic, fruits, romantic, plants ou gems.'
     );
   }
 
+  const overwriteCustom = Boolean(options.overwriteCustom);
   const event = await assertEventAccess(user, eventId);
+
+  // Serialize renames per event to avoid concurrent duplicate assignments
   const tables = await Table.find({ eventId }).sort({ number: 1 });
 
   if (!tables.length) {
     throw new SeatingError('Aucune table à renommer pour cet événement.');
   }
 
-  const names = generateUniqueNames(themeId, tables.length);
-  const renamed = [];
+  const gemLibrary = themeId === 'gems' ? ensureEventGemLibrary(event) : undefined;
+  const toRename = overwriteCustom
+    ? tables
+    : tables.filter((t) => t.nameSource !== 'manual');
+  const reservedNames = overwriteCustom
+    ? []
+    : tables.filter((t) => t.nameSource === 'manual').map((t) => t.name);
 
-  for (let i = 0; i < tables.length; i++) {
-    const table = tables[i];
-    const nextName = names[i];
-    if (table.name === nextName) {
+  const names = generateUniqueNames(themeId, toRename.length, {
+    reservedNames,
+    gemLibrary,
+  });
+
+  // Extra safety: reject if generator somehow collided with reserved
+  const reservedKeys = new Set(reservedNames.map(normalizeNameKey));
+  for (const name of names) {
+    if (reservedKeys.has(normalizeNameKey(name))) {
+      throw new SeatingError('Conflit de noms détecté. Réessayez l’application du thème.');
+    }
+  }
+
+  const renamed = [];
+  let nameIndex = 0;
+
+  for (const table of tables) {
+    const shouldRename = overwriteCustom || table.nameSource !== 'manual';
+    if (!shouldRename) {
       renamed.push(table);
       continue;
     }
+
+    const nextName = names[nameIndex++];
+    if (!nextName) {
+      throw new SeatingError('Impossible de générer assez de noms uniques.');
+    }
+
+    if (table.name === nextName && table.nameSource === 'auto') {
+      renamed.push(table);
+      continue;
+    }
+
     table.name = nextName;
+    table.nameSource = 'auto';
     await table.save();
     await syncTableNameSideEffects(table);
     renamed.push(table);
   }
 
-  event.seating = {
+  const seatingPayload = {
     ...(event.seating?.toObject?.() || event.seating || {}),
     namingTheme: themeId,
   };
+  if (themeId === 'gems' && (!seatingPayload.gemLibrary || !seatingPayload.gemLibrary.length)) {
+    seatingPayload.gemLibrary = gemLibrary;
+  }
+  event.seating = seatingPayload;
   await event.save();
 
   return {
     namingTheme: themeId,
+    overwrittenCustom: overwriteCustom,
+    skippedCustom: tables.length - toRename.length,
     tables: await enrichTablesWithCounts(renamed),
   };
+}
+
+async function getGemLibrary(user, eventId) {
+  const event = await assertEventAccess(user, eventId);
+  let library = ensureEventGemLibrary(event);
+  const seating = event.seating?.toObject?.() || event.seating || {};
+  if (!Array.isArray(seating.gemLibrary) || seating.gemLibrary.length === 0) {
+    event.seating = { ...seating, gemLibrary: library };
+    await event.save();
+  }
+  return library;
+}
+
+async function updateGemLibrary(user, eventId, items) {
+  const event = await assertEventAccess(user, eventId);
+  const library = sanitizeGemLibraryInput(items);
+  event.seating = {
+    ...(event.seating?.toObject?.() || event.seating || {}),
+    gemLibrary: library,
+  };
+  await event.save();
+  return library;
 }
 
 async function deleteTable(user, tableId) {
@@ -659,6 +741,8 @@ module.exports = {
   createTable,
   updateTable,
   applyNamingTheme,
+  getGemLibrary,
+  updateGemLibrary,
   deleteTable,
   assignGuest,
   autoDistribute,

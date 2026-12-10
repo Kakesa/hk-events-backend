@@ -57,12 +57,37 @@ exports.updateTable = async (req, res) => {
 exports.applyNamingTheme = async (req, res) => {
   try {
     const themeId = req.body?.theme || req.body?.namingTheme;
-    const data = await seatingService.applyNamingTheme(req.user, req.params.eventId, themeId);
+    const overwriteCustom = Boolean(req.body?.overwriteCustom);
+    const data = await seatingService.applyNamingTheme(
+      req.user,
+      req.params.eventId,
+      themeId,
+      { overwriteCustom }
+    );
     res.json({
       success: true,
       message: 'Noms des tables mis à jour',
       data,
     });
+  } catch (err) {
+    handleError(res, err);
+  }
+};
+
+exports.getGemLibrary = async (req, res) => {
+  try {
+    const data = await seatingService.getGemLibrary(req.user, req.params.eventId);
+    res.json({ success: true, data });
+  } catch (err) {
+    handleError(res, err);
+  }
+};
+
+exports.updateGemLibrary = async (req, res) => {
+  try {
+    const items = req.body?.items || req.body?.gemLibrary || req.body;
+    const data = await seatingService.updateGemLibrary(req.user, req.params.eventId, items);
+    res.json({ success: true, message: 'Bibliothèque mise à jour', data });
   } catch (err) {
     handleError(res, err);
   }

@@ -13,6 +13,12 @@ const TableSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    /** auto = theme-generated; manual = admin override (protected from theme apply) */
+    nameSource: {
+      type: String,
+      enum: ['auto', 'manual'],
+      default: 'auto',
+    },
     number: {
       type: Number,
       required: true,
