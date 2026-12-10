@@ -3,6 +3,11 @@ const Guest = require('../guest/guest.model');
 const Table = require('./table.model');
 const GuestGroup = require('./guestGroup.model');
 const marqueTableService = require('../marque-table/marque-table.service');
+const {
+  isValidNamingTheme,
+  generateUniqueNames,
+  buildThemeName,
+} = require('../../utils/tableNamingThemes');
 
 const TABLE_COLORS = [
   '#6366f1',
@@ -175,11 +180,17 @@ async function generateTables(user, eventId, config) {
     throw new SeatingError('Des tables existent déjà pour cet événement. Supprimez-les ou modifiez-les manuellement.');
   }
 
+  const namingTheme =
+    (isValidNamingTheme(config.namingTheme) && config.namingTheme) ||
+    (isValidNamingTheme(event.seating?.namingTheme) && event.seating.namingTheme) ||
+    'classic';
+  const names = generateUniqueNames(namingTheme, finalTableCount);
+
   const tablesToCreate = [];
   for (let i = 1; i <= finalTableCount; i++) {
     tablesToCreate.push({
       eventId,
-      name: `Table ${i}`,
+      name: names[i - 1],
       number: i,
       capacity: finalCapacity,
       color: TABLE_COLORS[(i - 1) % TABLE_COLORS.length],
@@ -196,6 +207,7 @@ async function generateTables(user, eventId, config) {
     configured: true,
     expectedGuestCount,
     setupMethod: method,
+    namingTheme,
   };
   await event.save();
 
@@ -216,14 +228,28 @@ async function skipSetup(user, eventId) {
 }
 
 async function createTable(user, eventId, data) {
-  await assertEventAccess(user, eventId);
+  const event = await assertEventAccess(user, eventId);
 
   const maxNumber = await Table.findOne({ eventId }).sort({ number: -1 }).select('number');
   const nextNumber = data.number || (maxNumber ? maxNumber.number + 1 : 1);
 
+  let defaultName = `Table ${nextNumber}`;
+  const namingTheme = event.seating?.namingTheme;
+  if (!data.name?.trim() && isValidNamingTheme(namingTheme) && namingTheme !== 'classic') {
+    const existing = await Table.find({ eventId }).select('name').lean();
+    const used = new Set(existing.map((t) => String(t.name).toLowerCase()));
+    let candidate = buildThemeName(namingTheme, nextNumber - 1);
+    if (used.has(candidate.toLowerCase())) {
+      let n = 2;
+      while (used.has(`${candidate} ${n}`.toLowerCase())) n += 1;
+      candidate = `${candidate} ${n}`;
+    }
+    defaultName = candidate;
+  }
+
   const table = await Table.create({
     eventId,
-    name: data.name?.trim() || `Table ${nextNumber}`,
+    name: data.name?.trim() || defaultName,
     number: nextNumber,
     capacity: data.capacity || 10,
     color: data.color || TABLE_COLORS[(nextNumber - 1) % TABLE_COLORS.length],
@@ -231,9 +257,13 @@ async function createTable(user, eventId, data) {
     position: data.position || { x: 40, y: 40 },
   });
 
-  const event = await Event.findById(eventId);
   if (event && !event.seating?.configured) {
-    event.seating = { ...(event.seating?.toObject?.() || {}), configured: true, setupMethod: 'manual' };
+    event.seating = {
+      ...(event.seating?.toObject?.() || event.seating || {}),
+      configured: true,
+      setupMethod: 'manual',
+      namingTheme: event.seating?.namingTheme || 'classic',
+    };
     await event.save();
   }
 
@@ -241,6 +271,11 @@ async function createTable(user, eventId, data) {
 
   const enriched = await enrichTablesWithCounts([table]);
   return enriched[0];
+}
+
+async function syncTableNameSideEffects(table) {
+  await Guest.updateMany({ tableId: table._id }, { table: table.name });
+  await marqueTableService.upsertFromSeatingTable(table);
 }
 
 async function updateTable(user, tableId, data) {
@@ -259,6 +294,7 @@ async function updateTable(user, tableId, data) {
     table.capacity = data.capacity;
   }
 
+  const nameChanged = data.name !== undefined && data.name.trim() !== table.name;
   if (data.name !== undefined) table.name = data.name.trim();
   if (data.description !== undefined) table.description = data.description;
   if (data.color !== undefined) table.color = data.color;
@@ -267,16 +303,60 @@ async function updateTable(user, tableId, data) {
 
   await table.save();
 
-  if (data.name !== undefined) {
-    await Guest.updateMany({ tableId: table._id }, { table: table.name });
-  }
-
-  if (data.name !== undefined || data.number !== undefined) {
+  if (nameChanged || data.name !== undefined) {
+    await syncTableNameSideEffects(table);
+  } else if (data.number !== undefined) {
     await marqueTableService.upsertFromSeatingTable(table);
   }
 
   const enriched = await enrichTablesWithCounts([table]);
   return enriched[0];
+}
+
+/**
+ * Apply a naming theme to all existing tables of an event.
+ * Does not create/delete tables, nor change capacity, positions, or assignments.
+ */
+async function applyNamingTheme(user, eventId, themeId) {
+  if (!isValidNamingTheme(themeId)) {
+    throw new SeatingError(
+      'Thème de nommage invalide. Choisissez : classic, fruits, romantic ou plants.'
+    );
+  }
+
+  const event = await assertEventAccess(user, eventId);
+  const tables = await Table.find({ eventId }).sort({ number: 1 });
+
+  if (!tables.length) {
+    throw new SeatingError('Aucune table à renommer pour cet événement.');
+  }
+
+  const names = generateUniqueNames(themeId, tables.length);
+  const renamed = [];
+
+  for (let i = 0; i < tables.length; i++) {
+    const table = tables[i];
+    const nextName = names[i];
+    if (table.name === nextName) {
+      renamed.push(table);
+      continue;
+    }
+    table.name = nextName;
+    await table.save();
+    await syncTableNameSideEffects(table);
+    renamed.push(table);
+  }
+
+  event.seating = {
+    ...(event.seating?.toObject?.() || event.seating || {}),
+    namingTheme: themeId,
+  };
+  await event.save();
+
+  return {
+    namingTheme: themeId,
+    tables: await enrichTablesWithCounts(renamed),
+  };
 }
 
 async function deleteTable(user, tableId) {
@@ -578,6 +658,7 @@ module.exports = {
   skipSetup,
   createTable,
   updateTable,
+  applyNamingTheme,
   deleteTable,
   assignGuest,
   autoDistribute,

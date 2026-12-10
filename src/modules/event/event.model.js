@@ -113,6 +113,11 @@ const EventSchema = new mongoose.Schema(
         enum: ['by_table_count', 'by_capacity', 'manual', ''],
         default: '',
       },
+      namingTheme: {
+        type: String,
+        enum: ['classic', 'fruits', 'romantic', 'plants', ''],
+        default: 'classic',
+      },
       skippedAt: Date,
     },
 

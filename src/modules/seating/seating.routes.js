@@ -9,6 +9,7 @@ const {
   skipSetup,
   createTable,
   updateTable,
+  applyNamingTheme,
   deleteTable,
   assignGuest,
   autoDistribute,
@@ -32,6 +33,7 @@ router.get('/event/:eventId/print', getPrintData);
 router.post('/event/:eventId/generate', generateTables);
 router.post('/event/:eventId/skip-setup', skipSetup);
 router.post('/event/:eventId/tables', createTable);
+router.post('/event/:eventId/apply-naming-theme', applyNamingTheme);
 router.post('/event/:eventId/auto-distribute', autoDistribute);
 router.post('/event/:eventId/positions', updatePositions);
 

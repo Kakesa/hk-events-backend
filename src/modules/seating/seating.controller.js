@@ -54,6 +54,20 @@ exports.updateTable = async (req, res) => {
   }
 };
 
+exports.applyNamingTheme = async (req, res) => {
+  try {
+    const themeId = req.body?.theme || req.body?.namingTheme;
+    const data = await seatingService.applyNamingTheme(req.user, req.params.eventId, themeId);
+    res.json({
+      success: true,
+      message: 'Noms des tables mis à jour',
+      data,
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+};
+
 exports.deleteTable = async (req, res) => {
   try {
     const result = await seatingService.deleteTable(req.user, req.params.tableId);
